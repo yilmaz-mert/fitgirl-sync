@@ -1,0 +1,10 @@
+/target/
+/data/
+*.db
+*.db.lock
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db

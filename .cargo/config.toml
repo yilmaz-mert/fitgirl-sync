@@ -1,0 +1,3 @@
+# The C runtime goes into the program: VCRUNTIME140.dll is not part of Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
