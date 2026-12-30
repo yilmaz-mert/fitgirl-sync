@@ -10,7 +10,7 @@ use std::time::Duration;
 use fitgirl_sync::api::Api;
 use fitgirl_sync::parse::PARSER_VERSION;
 use fitgirl_sync::store::Store;
-use fitgirl_sync::sync::{lock, sync, sync_as};
+use fitgirl_sync::sync::{self, Progress, lock};
 use serde_json::{Value, json};
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
@@ -25,6 +25,8 @@ struct State {
     after: Option<(usize, Hook)>,
     requests: Vec<Vec<(String, String)>>,
     plain_page: bool,
+    /// Leaves the number of posts out of the answers.
+    without_total: bool,
     /// Sent with every answer.
     extra_header: String,
 }
@@ -94,7 +96,8 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     found.sort_by_key(|post| text(post, "modified").to_owned());
     let size: usize = get("per_page").parse().unwrap_or(1);
     let page: usize = get("page").parse().unwrap_or(1);
-    let total = found.len().div_ceil(size);
+    let total_posts = found.len();
+    let total = total_posts.div_ceil(size);
     let posts: Vec<Value> = found.into_iter().skip((page - 1) * size).take(size).collect();
     state.requests.push(query);
     let done = state.requests.len();
@@ -102,7 +105,9 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         hook(&mut state.posts);
     }
     let total = if state.plain_page { String::new() } else { format!("X-WP-TotalPages: {total}\r\n") };
-    let header = format!("{total}{}", state.extra_header);
+    let total_posts =
+        if state.without_total { String::new() } else { format!("X-WP-Total: {total_posts}\r\n") };
+    let header = format!("{total}{total_posts}{}", state.extra_header);
     drop(state);
 
     let body = Value::from(posts).to_string();
@@ -138,6 +143,14 @@ fn day(day: u32) -> String {
 /// Seven repacks, one a day.
 fn seven() -> Vec<Value> {
     (1..=7).map(|n| post(n, n, &day(n))).collect()
+}
+
+fn sync(store: &mut Store, api: &Api, full: bool) -> fitgirl_sync::Result<usize> {
+    sync::sync(store, api, full, &mut |_| {})
+}
+
+fn sync_as(store: &mut Store, api: &Api, full: bool, parser: u32) -> fitgirl_sync::Result<usize> {
+    sync::sync_as(store, api, full, parser, &mut |_| {})
 }
 
 fn synced(site: &Site) -> Outcome<(Store, String)> {
@@ -218,11 +231,12 @@ fn new_repack_and_replaced_hash() -> Outcome {
     Ok(())
 }
 
-/// (post, hash, current, link)
+/// (post, hash, current, position, link)
 fn magnets(store: &Store) -> Outcome<Vec<Value>> {
     let answer = store.magnets()?;
     let items = answer["items"].as_array().cloned().unwrap_or_default();
-    Ok(items.iter().map(|m| json!([m["post_id"], m["infohash"], m["is_current"], m["magnet"]])).collect())
+    let row = |m: &Value| json!([m["post_id"], m["infohash"], m["is_current"], m["position"], m["magnet"]]);
+    Ok(items.iter().map(row).collect())
 }
 
 #[test]
@@ -232,12 +246,12 @@ fn magnets_follow_their_hashes() -> Outcome {
     let link = |n: u32, rest: &str| format!("magnet:?xt=urn:btih:{}{rest}", hash(n));
     let with = |n: u32, rest: &str| format!(r#"Repack Size: 1 GB<br><a href="{}">m</a>"#, link(n, rest));
     assert_eq!(store.magnets()?["complete"], json!(true));
-    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, link(3, "")]));
+    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, 0, link(3, "")]));
 
     // Other trackers replace the link; that alone is no change.
     site.put(post_with(3, with(3, "&#038;tr=x"), &day(10)));
     sync(&mut store, &site.api(), false)?;
-    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, link(3, "&tr=x")]));
+    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, 0, link(3, "&tr=x")]));
     assert_eq!((magnets(&store)?.len(), changes(&store, &start)?.len()), (7, 0));
 
     // Another torrent: the old link stays, as not current.
@@ -245,8 +259,118 @@ fn magnets_follow_their_hashes() -> Outcome {
     sync(&mut store, &site.api(), false)?;
     assert_eq!(
         magnets(&store)?[2..4],
-        [json!([3, hash(33), true, link(33, "")]), json!([3, hash(3), false, link(3, "&tr=x")])]
+        [json!([3, hash(33), true, 0, link(33, "")]), json!([3, hash(3), false, null, link(3, "&tr=x")])]
     );
+
+    // The post is no longer a repack: nothing of it is on a page any more.
+    site.put(post_with(3, "<p>gone</p>".into(), &day(12)));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(
+        magnets(&store)?[2..4],
+        [json!([3, hash(3), false, null, link(3, "&tr=x")]), json!([3, hash(33), false, null, link(33, "")])]
+    );
+    Ok(())
+}
+
+fn links(hashes: &[u32]) -> String {
+    let links = hashes.iter().map(|&n| format!(r#"<a href="magnet:?xt=urn:btih:{}">m</a>"#, hash(n)));
+    format!("Repack Size: 1 GB<br>{}", links.collect::<String>())
+}
+
+#[test]
+fn magnets_come_in_the_order_of_the_page() -> Outcome {
+    let site = Site::new(seven())?;
+    let old_version = format!(r#"<div class="su-spoiler">{}</div>"#, links(&[20]));
+    site.put(post_with(3, format!("{old_version}{}", links(&[90, 50, 70])), &day(3)));
+    let (mut store, start) = synced(&site)?;
+    let of_3 = |store: &Store| -> Outcome<Vec<Value>> {
+        let rows = magnets(store)?.into_iter().filter(|row| row[0] == json!(3));
+        Ok(rows.map(|row| json!([row[1], row[2], row[3]])).collect())
+    };
+    // Current ones first, although an older version stands above them.
+    let expected = [(90, true, 1), (50, true, 2), (70, true, 3), (20, false, 0)];
+    assert_eq!(of_3(&store)?, expected.map(|(n, current, place)| json!([hash(n), current, place])));
+
+    // Another order on the page is another position, but no change; 90 has left.
+    site.put(post_with(3, links(&[70, 50]), &day(10)));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(
+        of_3(&store)?,
+        [
+            json!([hash(70), true, 0]),
+            json!([hash(50), true, 1]),
+            json!([hash(20), false, null]),
+            json!([hash(90), false, null])
+        ]
+    );
+    site.put(post_with(3, links(&[50, 70]), &day(11)));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(of_3(&store)?[..2], [json!([hash(50), true, 0]), json!([hash(70), true, 1])]);
+    let found = changes(&store, &start)?;
+    assert_eq!((found.len(), &found[0]["hashes_retired"]), (1, &json!([hash(90)])));
+    Ok(())
+}
+
+#[test]
+fn a_database_of_version_2_gets_its_positions_with_the_next_sync() -> Outcome {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("x.db");
+    let site = Site::new(seven())?;
+    site.put(post_with(3, links(&[90, 50]), &day(3)));
+    sync_as(&mut Store::create(&path)?, &site.api(), false, 2)?;
+    rusqlite::Connection::open(&path)?
+        .execute_batch("ALTER TABLE magnets DROP COLUMN position; PRAGMA user_version = 2")?;
+
+    let mut store = Store::open(&path)?;
+    let start = cursor(&store)?;
+    let answer = store.magnets()?;
+    assert_eq!((&answer["schema_version"], &answer["complete"]), (&json!(1), &json!(false)));
+    let before = magnets(&store)?;
+    assert_eq!((before.len(), before.iter().all(|row| row[3].is_null())), (8, true));
+
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(store.magnets()?["complete"], json!(true));
+    let after = magnets(&store)?;
+    assert_eq!((after.len(), after.iter().any(|row| row[3].is_null())), (8, false));
+    assert_eq!((&after[2][1], &after[3][1]), (&json!(hash(90)), &json!(hash(50))));
+    assert_eq!((cursor(&store)?, changes(&store, &start)?.len()), (start, 0));
+    Ok(())
+}
+
+fn progress(store: &mut Store, site: &Site, parser: u32) -> Outcome<Vec<(usize, Option<u32>)>> {
+    let mut found = Vec::new();
+    sync::sync_as(store, &site.api(), false, parser, &mut |p: Progress| found.push((p.posts, p.total)))?;
+    Ok(found)
+}
+
+#[test]
+fn progress_after_every_page() -> Outcome {
+    let site = Site::new(seven())?;
+    let mut store = Store::in_memory()?;
+    // Pages overlap by a post, which counts once: the end is the total.
+    let whole = [2, 3, 4, 5, 6, 7].map(|posts| (posts, Some(7)));
+    assert_eq!(progress(&mut store, &site, PARSER_VERSION)?, whole);
+    // One walk for the last day, then one for the whole archive: each counts for itself.
+    let both = [&[(1, Some(1))][..], &whole].concat();
+    assert_eq!(progress(&mut store, &site, PARSER_VERSION + 1)?, both);
+
+    site.state().without_total = true;
+    assert_eq!(progress(&mut store, &site, PARSER_VERSION + 1)?, [(1, None)]);
+
+    let line = json!({ "progress": Progress { posts: 1600, total: Some(8493) } }).to_string();
+    assert_eq!(line, r#"{"progress":{"posts":1600,"total":8493}}"#);
+    let line = json!({ "progress": Progress { posts: 1, total: None } }).to_string();
+    assert_eq!(line, r#"{"progress":{"posts":1,"total":null}}"#);
+    Ok(())
+}
+
+#[test]
+fn a_page_that_is_not_stored_is_no_progress() -> Outcome {
+    let site = Site::new(seven())?;
+    site.state().statuses = [200, 200, 403].into();
+    let mut found = Vec::new();
+    let result = sync::sync(&mut Store::in_memory()?, &site.api(), false, &mut |p| found.push(p.posts));
+    assert_eq!((code(result), found), ("blocked", vec![2, 3]));
     Ok(())
 }
 

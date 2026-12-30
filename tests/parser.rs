@@ -3,7 +3,7 @@
 use std::error::Error;
 
 use fitgirl_sync::api::{Post, Rendered};
-use fitgirl_sync::parse::{Parser, Repack};
+use fitgirl_sync::parse::{Magnet, Parser, Repack};
 
 type Outcome = Result<(), Box<dyn Error>>;
 
@@ -81,13 +81,37 @@ fn magnets_are_whole_links_and_not_part_of_the_record() -> Outcome {
     let r = repack(&html(), TITLE)?;
     let (new, old, hidden) = (NEW.to_lowercase(), OLD.to_lowercase(), HIDDEN.to_lowercase());
     let expected = [
-        (new.clone(), format!("magnet:?xt=urn:btih:{NEW}&dn=Cash+King&tr=udp%3A%2F%2Ft.org%3A80")),
-        (new.clone(), format!("magnet:?xt=urn:btih:{new}&dn=mirror")),
-        (old, format!("magnet:?xt=urn:btih:{OLD}")),
-        (hidden, format!("magnet:?xt=urn:btih:{HIDDEN}")),
+        (new.clone(), format!("magnet:?xt=urn:btih:{NEW}&dn=Cash+King&tr=udp%3A%2F%2Ft.org%3A80"), 0),
+        (new.clone(), format!("magnet:?xt=urn:btih:{new}&dn=mirror"), 1),
+        (hidden, format!("magnet:?xt=urn:btih:{HIDDEN}"), 2),
+        (old, format!("magnet:?xt=urn:btih:{OLD}"), 3),
     ];
-    assert_eq!(r.magnets, expected.into());
+    assert_eq!(r.magnets, expected.map(|(infohash, uri, position)| Magnet { infohash, uri, position }));
     assert!(!serde_json::to_string(&r)?.contains("magnet"));
+    Ok(())
+}
+
+#[test]
+fn a_position_is_the_first_place_of_a_link() -> Outcome {
+    let link = |magnet: &str| format!(r#"<a href="magnet:?{magnet}">m</a>"#);
+    let (a, b) = (link(&format!("xt=urn:btih:{NEW}")), link(&format!("xt=urn:btih:{OLD}")));
+    let (one, other) = (NEW.to_lowercase(), OLD.to_lowercase());
+    let unusable = link("xt=urn:btih:123");
+    // The same hash twice in one link is one magnet, two hashes share the place of their link.
+    let twice = link(&format!("xt=urn:btih:{NEW}&#038;xt=urn:btih:{NEW}"));
+    let both = link(&format!("xt=urn:btih:{OLD}&#038;xt=urn:btih:{NEW}"));
+    for (html, expected) in [
+        (format!("{b}{a}"), vec![(&other, 0), (&one, 1)]), // not in the order of the hashes
+        (format!("{a}{b}{a}"), vec![(&one, 0), (&other, 1)]),
+        (format!("{a}{a}{b}"), vec![(&one, 0), (&other, 1)]),
+        (format!("{unusable}{b}"), vec![(&other, 1)]),
+        (format!("{twice}{b}"), vec![(&one, 0), (&other, 1)]),
+        (format!("{both}{a}"), vec![(&one, 0), (&other, 0), (&one, 1)]),
+    ] {
+        let magnets = repack(&html, "X")?.magnets;
+        let found: Vec<_> = magnets.iter().map(|m| (&m.infohash, m.position)).collect();
+        assert_eq!(found, expected, "{html}");
+    }
     Ok(())
 }
 

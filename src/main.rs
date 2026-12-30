@@ -19,8 +19,8 @@ fitgirl-sync magnets --db <file>                   every magnet link with its re
 fitgirl-sync status  --db <file>                   counts and the time of the last sync
 fitgirl-sync --version | --help
 
-Answers with JSON on stdout. Exit codes: 0 done, 1 failed, 2 wrong usage or unknown
-cursor, 3 another sync is running. See docs/contract.md.
+Answers with JSON on stdout; sync reports its progress on stderr. Exit codes: 0 done,
+1 failed, 2 wrong usage or unknown cursor, 3 another sync is running. See docs/contract.md.
 ";
 
 fn main() -> ExitCode {
@@ -71,7 +71,9 @@ fn run() -> Result<()> {
             let mut store = Store::create(&db)?;
             let api = Api::new();
             let before = store.change_count()?;
-            let posts = sync::sync(&mut store, &api, full)?;
+            let posts = sync::sync(&mut store, &api, full, &mut |progress| {
+                fitgirl_sync::log(&json!({ "progress": progress }).to_string());
+            })?;
             let mut answer = store.answer()?;
             answer.insert("posts_read".into(), posts.into());
             answer.insert("requests".into(), api.requests().into());

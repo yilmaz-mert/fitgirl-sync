@@ -11,7 +11,7 @@ use crate::{Error, Result, log};
 
 /// Raise it when the same post can give another result: the next sync then reads
 /// the whole archive again and reports the differences.
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 const NOT_SCREENSHOTS: [&str; 3] = ["torrent-stats.info", "s.w.org", "/smilies/"];
 const EDGES: [char; 4] = [' ', '–', '-', ','];
@@ -38,9 +38,19 @@ pub struct Repack {
     /// Lower-case infohash → whether it is on offer now (not an older version).
     #[serde(skip)]
     pub hashes: BTreeMap<String, bool>,
-    /// (infohash, magnet link). Mirrors can share a hash and differ in the rest.
+    /// In the order of the page.
     #[serde(skip)]
-    pub magnets: BTreeSet<(String, String)>,
+    pub magnets: Vec<Magnet>,
+}
+
+/// One hash of a magnet link. Mirrors can share a hash and differ in the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Magnet {
+    pub infohash: String,
+    pub uri: String,
+    /// Place of the link among the different magnet links in the HTML, from 0. Links
+    /// without a usable hash count too: what follows them is not the first.
+    pub position: u32,
 }
 
 pub struct Parser {
@@ -239,12 +249,7 @@ impl Parser {
         format!("{:.2}", smallest?).parse().ok()
     }
 
-    fn hashes(
-        &self,
-        post_id: i64,
-        html: &str,
-        tree: &Html,
-    ) -> (BTreeMap<String, bool>, BTreeSet<(String, String)>) {
+    fn hashes(&self, post_id: i64, html: &str, tree: &Html) -> (BTreeMap<String, bool>, Vec<Magnet>) {
         // Older versions of a game sit in a collapsed spoiler with their own hash.
         let on_offer: HashSet<String> = tree
             .select(&self.link)
@@ -255,14 +260,25 @@ impl Parser {
         // are only commented out. Never in the text: a post may warn of a torrent of
         // somebody else.
         let mut hashes = BTreeMap::new();
-        let mut magnets = BTreeSet::new();
+        let mut magnets = Vec::new();
+        let mut links = HashSet::new();
+        let mut next_position = 0;
         for found in self.magnet.captures_iter(html) {
-            let magnet = html_escape::decode_html_entities(&found[1]);
-            let found = infohashes(&magnet);
+            let uri = html_escape::decode_html_entities(&found[1]).into_owned();
+            if !links.insert(uri.clone()) {
+                continue;
+            }
+            let position = next_position;
+            next_position += 1;
+            let found: BTreeSet<String> = infohashes(&uri).into_iter().collect();
             if found.is_empty() {
                 log(&format!("post {post_id}: a magnet without a usable v1 infohash"));
             }
-            magnets.extend(found.iter().map(|hash| (hash.clone(), magnet.clone().into_owned())));
+            magnets.extend(found.iter().map(|hash| Magnet {
+                infohash: hash.clone(),
+                uri: uri.clone(),
+                position,
+            }));
             hashes.extend(found.into_iter().map(|hash| {
                 let current = on_offer.contains(&hash);
                 (hash, current)

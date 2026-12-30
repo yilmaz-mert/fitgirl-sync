@@ -57,14 +57,16 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 ### A record of `magnets`
 
 ```json
-{ "post_id": 12345, "name": "Game", "infohash": "<40 lower-case hex digits>", "is_current": true, "magnet": "magnet:?xt=urn:btih:…&dn=…&tr=…" }
+{ "post_id": 12345, "name": "Game", "infohash": "<40 lower-case hex digits>", "is_current": true, "position": 0, "magnet": "magnet:?xt=urn:btih:…&dn=…&tr=…" }
 ```
 
 - `magnet` is the link as it is on the site, with its name (`dn`) and trackers (`tr`) still percent-encoded.
 - `infohash` and `is_current` are those of `list`. Links of hashes that are no longer current are kept.
 - The same hash can have several links, for example of two mirrors.
-- New trackers for the same hash replace the link and make no record in `changes`.
-- After an update from version 0.1.0, `complete` is `false` here until the next `sync` has read the archive again.
+- `position` (since 0.3.0) is the place of the link in the HTML of the post, from 0. A link that is there twice has its first place. It is `null` for a link that is no longer on the page.
+- Within a post, the current links come first, and those in the order of the page. The site puts the game itself first, so with several current torrents the first record of the post is the game. Do not look for `position` `0`: an older version, or a link without a usable hash (which is not listed), can stand above it.
+- New trackers for the same hash replace the link. Neither that nor a new `position` makes a record in `changes`.
+- After an update from version 0.1.0 or 0.2.0, `complete` is `false` here until the next `sync` has read the archive again. Until then links are missing (0.1.0) or `position` is `null` (0.2.0).
 
 ### A record of `changes`
 
@@ -86,6 +88,19 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 | `hashes_retired` | Hashes that are no longer current. They stay in the records |
 
 If the site touches a post without changing anything that is stored, there is no record.
+
+### Progress of `sync`
+
+After every stored page, `sync` writes a line of JSON to stderr (since 0.3.0):
+
+```json
+{"progress":{"posts":1600,"total":8493}}
+```
+
+- `posts` are the different posts read so far, `total` those the site announced at the start, or `null` if it did not. If the site changes meanwhile, `posts` can end a little below or above `total`.
+- After an update of the program, a `sync` can read twice: first what is new, then the whole archive. `posts` then starts again, with another `total`. A `sync` that continues an interrupted one counts only what was left.
+- Between them are lines for people. Skip every line that is not JSON with `progress`.
+- When `sync` fails, the last line is still the error.
 
 ## Errors
 

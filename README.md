@@ -20,11 +20,12 @@ Get the program from the [releases](https://github.com/yilmaz-mert/fitgirl-sync/
 fitgirl-sync sync    --db fitgirl.db                    # read the site; the first time all of it
 fitgirl-sync list    --db fitgirl.db                    # every repack, and the current cursor
 fitgirl-sync changes --db fitgirl.db --since <cursor>   # what has changed since then
-fitgirl-sync magnets --db fitgirl.db                    # every magnet link, with its repack
+fitgirl-sync magnets --db fitgirl.db                    # every magnet link, with its repack and place on the page
 fitgirl-sync status  --db fitgirl.db                    # counts and the time of the last sync
 ```
 
-The first run takes about 85 requests and a few minutes.
+The first run takes about 85 requests and a few minutes. `sync` reports its progress on stderr, for people
+and as JSON.
 
 ## What it knows
 

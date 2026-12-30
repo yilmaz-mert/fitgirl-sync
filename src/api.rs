@@ -36,6 +36,8 @@ pub struct Rendered {
 pub struct Page {
     pub posts: Vec<Post>,
     pub total_pages: u32,
+    /// Posts on all pages of this request together, if the site says so.
+    pub total_posts: Option<u32>,
 }
 
 pub struct Api {
@@ -131,6 +133,7 @@ impl Api {
         let Some(total_pages) = number("x-wp-totalpages") else {
             return Err(Error::UnexpectedAnswer("not from the WordPress API".into()));
         };
+        let total_posts = number("x-wp-total");
         let body = match response.body_mut().with_config().limit(MAX_BODY).read_to_vec() {
             Ok(body) => body,
             Err(error) => return failure(&error),
@@ -142,7 +145,7 @@ impl Api {
                 Error::UnexpectedAnswer(format!("not JSON: {error}"))
             }
         })?;
-        Ok(Answer::Page(Page { posts, total_pages }))
+        Ok(Answer::Page(Page { posts, total_pages, total_posts }))
     }
 }
 

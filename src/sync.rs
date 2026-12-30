@@ -8,8 +8,11 @@
 //! - `complete`: a full walk has reached the end once. Changes are logged from then on.
 //! - `parser`: the parser that has read every post.
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
+
+use serde::Serialize;
 
 use crate::api::{Api, Page};
 use crate::parse::{PARSER_VERSION, Parser, Repack};
@@ -23,6 +26,15 @@ const SAME_SECOND: &str = "-1 second";
 /// Of the known repacks on a page, so many have to lose all hashes at once (and be
 /// more than half) before it is taken for a new format rather than for edits.
 const SUSPICIOUS: usize = 5;
+
+/// How far a walk is, after a page is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    /// Different posts read in this walk. Pages overlap, so this is less than all posts read.
+    pub posts: usize,
+    /// Posts ahead of the walk when it began, if the site said so.
+    pub total: Option<u32>,
+}
 
 /// Keeps a second sync out. The system lets go of it if the process dies.
 pub fn lock(db: &Path) -> Result<File> {
@@ -40,12 +52,23 @@ pub fn lock(db: &Path) -> Result<File> {
 }
 
 /// Brings the store up to date. Returns the number of posts read.
-pub fn sync(store: &mut Store, api: &Api, full: bool) -> Result<usize> {
-    sync_as(store, api, full, PARSER_VERSION)
+pub fn sync(
+    store: &mut Store,
+    api: &Api,
+    full: bool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<usize> {
+    sync_as(store, api, full, PARSER_VERSION, on_progress)
 }
 
 /// As [`sync`], for a given parser version.
-pub fn sync_as(store: &mut Store, api: &Api, full: bool, parser_version: u32) -> Result<usize> {
+pub fn sync_as(
+    store: &mut Store,
+    api: &Api,
+    full: bool,
+    parser_version: u32,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<usize> {
     let parser = Parser::new()?;
     let version = parser_version.to_string();
     let walk = store.meta("walk")?;
@@ -58,7 +81,7 @@ pub fn sync_as(store: &mut Store, api: &Api, full: bool, parser_version: u32) ->
             Some(cursor) => store.shift_time(&cursor, SAME_SECOND)?,
             None => None,
         };
-        count += walk_from(store, api, &parser, parser_version, "recent", start)?;
+        count += walk_from(store, api, &parser, parser_version, "recent", start, on_progress)?;
         if store.meta("parser")?.as_deref() == Some(&version) {
             return Ok(count);
         }
@@ -78,7 +101,7 @@ pub fn sync_as(store: &mut Store, api: &Api, full: bool, parser_version: u32) ->
         batch.set_meta("cursor", None)?;
         batch.commit()?;
     }
-    count += walk_from(store, api, &parser, parser_version, "full", start)?;
+    count += walk_from(store, api, &parser, parser_version, "full", start, on_progress)?;
     Ok(count)
 }
 
@@ -89,15 +112,20 @@ fn walk_from(
     version: u32,
     walk: &str,
     start: Option<String>,
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<usize> {
     let log_changes = store.meta("complete")?.is_some();
     let mut after = start;
     let mut number = 1;
     let mut count = 0;
+    let mut seen = HashSet::new();
+    let mut total = None;
     loop {
         let page = api.posts(after.as_deref(), number)?;
         check_order(&page, after.as_deref())?;
         count += page.posts.len();
+        seen.extend(page.posts.iter().map(|post| post.id));
+        let total = *total.get_or_insert(page.total_posts);
         let last = page.posts.last().map(|post| post.modified.clone());
         let next = match &last {
             Some(last) => Some(
@@ -108,10 +136,13 @@ fn walk_from(
             None => None,
         };
         save_page(store, parser, version, walk, &page, log_changes)?;
+        if let Some(last) = &last {
+            log(&format!("{} posts, up to {last}", seen.len()));
+        }
+        on_progress(Progress { posts: seen.len(), total });
         if number >= page.total_pages {
             break;
         }
-        log(&format!("{count} posts, up to {}", last.as_deref().unwrap_or("?")));
         if next.is_none() || next == after {
             number += 1; // a whole page of posts from the same second
         } else {
