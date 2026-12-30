@@ -22,6 +22,7 @@ While `complete` is `false`, the first run has not finished. Do not take such a 
 | `sync --db <file> [--full]` | `posts_read`, `requests`, `new_changes` |
 | `changes --db <file> --since <cursor>` | `items`: the changes, oldest first |
 | `list --db <file>` | `items`: every record |
+| `magnets --db <file>` | `items`: every magnet link |
 | `status --db <file>` | `last_sync_at`, `unfinished_walk`, `repacks`, `removed_repacks`, `hashes`, `current_hashes`, `changes` |
 
 `--full` reads the archive from the start. It is rarely needed: a new version of the program that reads posts differently does so by itself.
@@ -51,7 +52,19 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 - `is_current: false` means an older version, or a hash that has left the site. Hashes are never deleted from the records, because an old torrent can stay in circulation.
 - The same hash can be in two records.
 - If `removed_at` is set, the post is still there but is no longer a repack.
-- No answer holds a magnet link. Torrents are identified by infohash. To match a magnet of your own, turn its `xt=urn:btih:` value into lower-case hex (it can also be 32 characters of base32).
+- Only `magnets` gives out magnet links. Everywhere else torrents are identified by infohash. To match a magnet of your own, turn its `xt=urn:btih:` value into lower-case hex (it can also be 32 characters of base32).
+
+### A record of `magnets`
+
+```json
+{ "post_id": 12345, "name": "Game", "infohash": "<40 lower-case hex digits>", "is_current": true, "magnet": "magnet:?xt=urn:btih:…&dn=…&tr=…" }
+```
+
+- `magnet` is the link as it is on the site, with its name (`dn`) and trackers (`tr`) still percent-encoded.
+- `infohash` and `is_current` are those of `list`. Links of hashes that are no longer current are kept.
+- The same hash can have several links, for example of two mirrors.
+- New trackers for the same hash replace the link and make no record in `changes`.
+- After an update from version 0.1.0, `complete` is `false` here until the next `sync` has read the archive again.
 
 ### A record of `changes`
 

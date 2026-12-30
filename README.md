@@ -9,7 +9,7 @@ line or for another program.
 - **Robust:** an interrupted run continues where it stopped.
 - **Precise:** every change comes with the old and the new value of each field.
 
-It does not download games or torrents and gives out no magnet links. It is not affiliated with FitGirl.
+It does not download games or torrents. It is not affiliated with FitGirl.
 
 ## Usage
 
@@ -20,6 +20,7 @@ Get the program from the [releases](https://github.com/yilmaz-mert/fitgirl-sync/
 fitgirl-sync sync    --db fitgirl.db                    # read the site; the first time all of it
 fitgirl-sync list    --db fitgirl.db                    # every repack, and the current cursor
 fitgirl-sync changes --db fitgirl.db --since <cursor>   # what has changed since then
+fitgirl-sync magnets --db fitgirl.db                    # every magnet link, with its repack
 fitgirl-sync status  --db fitgirl.db                    # counts and the time of the last sync
 ```
 
@@ -28,7 +29,7 @@ The first run takes about 85 requests and a few minutes.
 ## What it knows
 
 Name, version, repack number, genres, companies, languages, original and repack size, dates, links to
-the cover, the screenshots and the post, and the infohashes.
+the cover, the screenshots and the post, the infohashes and the magnet links.
 
 A change looks like this:
 

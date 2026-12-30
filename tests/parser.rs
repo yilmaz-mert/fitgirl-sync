@@ -77,8 +77,17 @@ fn old_and_commented_out_hashes_are_kept_as_not_current() -> Outcome {
 }
 
 #[test]
-fn the_answer_holds_no_magnet_link() -> Outcome {
-    assert!(!serde_json::to_string(&repack(&html(), TITLE)?)?.contains("magnet"));
+fn magnets_are_whole_links_and_not_part_of_the_record() -> Outcome {
+    let r = repack(&html(), TITLE)?;
+    let (new, old, hidden) = (NEW.to_lowercase(), OLD.to_lowercase(), HIDDEN.to_lowercase());
+    let expected = [
+        (new.clone(), format!("magnet:?xt=urn:btih:{NEW}&dn=Cash+King&tr=udp%3A%2F%2Ft.org%3A80")),
+        (new.clone(), format!("magnet:?xt=urn:btih:{new}&dn=mirror")),
+        (old, format!("magnet:?xt=urn:btih:{OLD}")),
+        (hidden, format!("magnet:?xt=urn:btih:{HIDDEN}")),
+    ];
+    assert_eq!(r.magnets, expected.into());
+    assert!(!serde_json::to_string(&r)?.contains("magnet"));
     Ok(())
 }
 

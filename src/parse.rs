@@ -1,6 +1,6 @@
 //! A post's HTML → [`Repack`]. No I/O.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
@@ -11,7 +11,7 @@ use crate::{Error, Result, log};
 
 /// Raise it when the same post can give another result: the next sync then reads
 /// the whole archive again and reports the differences.
-pub const PARSER_VERSION: u32 = 1;
+pub const PARSER_VERSION: u32 = 2;
 
 const NOT_SCREENSHOTS: [&str; 3] = ["torrent-stats.info", "s.w.org", "/smilies/"];
 const EDGES: [char; 4] = [' ', '–', '-', ','];
@@ -38,6 +38,9 @@ pub struct Repack {
     /// Lower-case infohash → whether it is on offer now (not an older version).
     #[serde(skip)]
     pub hashes: BTreeMap<String, bool>,
+    /// (infohash, magnet link). Mirrors can share a hash and differ in the rest.
+    #[serde(skip)]
+    pub magnets: BTreeSet<(String, String)>,
 }
 
 pub struct Parser {
@@ -109,7 +112,7 @@ impl Parser {
     pub fn parse(&self, post: &Post) -> Option<Repack> {
         let html = &post.content.rendered;
         let tree = Html::parse_document(html);
-        let hashes = self.hashes(post.id, html, &tree);
+        let (hashes, magnets) = self.hashes(post.id, html, &tree);
         let repack_size = self.value(&self.repack_size, html);
         if hashes.is_empty() && repack_size.is_none() {
             return None;
@@ -164,6 +167,7 @@ impl Parser {
             cover_url,
             screenshots,
             hashes,
+            magnets,
         })
     }
 
@@ -235,7 +239,12 @@ impl Parser {
         format!("{:.2}", smallest?).parse().ok()
     }
 
-    fn hashes(&self, post_id: i64, html: &str, tree: &Html) -> BTreeMap<String, bool> {
+    fn hashes(
+        &self,
+        post_id: i64,
+        html: &str,
+        tree: &Html,
+    ) -> (BTreeMap<String, bool>, BTreeSet<(String, String)>) {
         // Older versions of a game sit in a collapsed spoiler with their own hash.
         let on_offer: HashSet<String> = tree
             .select(&self.link)
@@ -246,17 +255,20 @@ impl Parser {
         // are only commented out. Never in the text: a post may warn of a torrent of
         // somebody else.
         let mut hashes = BTreeMap::new();
+        let mut magnets = BTreeSet::new();
         for found in self.magnet.captures_iter(html) {
-            let found = infohashes(&html_escape::decode_html_entities(&found[1]));
+            let magnet = html_escape::decode_html_entities(&found[1]);
+            let found = infohashes(&magnet);
             if found.is_empty() {
                 log(&format!("post {post_id}: a magnet without a usable v1 infohash"));
             }
+            magnets.extend(found.iter().map(|hash| (hash.clone(), magnet.clone().into_owned())));
             hashes.extend(found.into_iter().map(|hash| {
                 let current = on_offer.contains(&hash);
                 (hash, current)
             }));
         }
-        hashes
+        (hashes, magnets)
     }
 }
 

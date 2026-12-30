@@ -1,6 +1,6 @@
 //! SQLite storage. Only this program opens the file; others read the JSON.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -9,10 +9,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::parse::Repack;
+use crate::parse::{PARSER_VERSION, Repack};
 use crate::{Error, Result};
 
-const USER_VERSION: i64 = 1;
+const USER_VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
@@ -44,6 +44,15 @@ CREATE TABLE changes (
     seq  INTEGER PRIMARY KEY AUTOINCREMENT,
     data TEXT NOT NULL                   -- JSON of Change
 );
+";
+/// Added in version 2. The links of a hash that has left the site stay, like the hash.
+const SCHEMA_MAGNETS: &str = "
+CREATE TABLE magnets (
+    post_id  INTEGER NOT NULL,
+    infohash TEXT NOT NULL,              -- as in hashes
+    uri      TEXT NOT NULL,
+    PRIMARY KEY (post_id, infohash, uri)
+) WITHOUT ROWID;
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,7 +111,12 @@ impl Store {
         match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
             0 => {
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(SCHEMA_MAGNETS)?;
                 tx.execute("INSERT INTO meta VALUES ('db_id', lower(hex(randomblob(8))))", [])?;
+                tx.pragma_update(None, "user_version", USER_VERSION)?;
+            }
+            1 => {
+                tx.execute_batch(SCHEMA_MAGNETS)?;
                 tx.pragma_update(None, "user_version", USER_VERSION)?;
             }
             USER_VERSION => {}
@@ -198,6 +212,33 @@ impl Store {
             items.push(Value::Object(item));
         }
         let mut answer = self.answer()?;
+        answer.insert("items".into(), items.into());
+        Ok(answer.into())
+    }
+
+    pub fn magnets(&self) -> Result<Value> {
+        let _one_state = self.db.unchecked_transaction()?;
+        let mut items = Vec::new();
+        let mut query = self.db.prepare(
+            "SELECT post_id, data ->> 'name', infohash, is_current, uri
+             FROM magnets JOIN hashes USING (post_id, infohash) JOIN repacks USING (post_id)
+             ORDER BY post_id, is_current DESC, infohash, uri",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            items.push(json!({
+                "post_id": row.get::<_, i64>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "infohash": row.get::<_, String>(2)?,
+                "is_current": row.get::<_, bool>(3)?,
+                "magnet": row.get::<_, String>(4)?,
+            }));
+        }
+        let mut answer = self.answer()?;
+        // A database of an older version has no links until the archive is read again.
+        if self.meta("parser")?.as_deref() != Some(&PARSER_VERSION.to_string()) {
+            answer.insert("complete".into(), false.into());
+        }
         answer.insert("items".into(), items.into());
         Ok(answer.into())
     }
@@ -327,6 +368,9 @@ impl Batch<'_> {
         let known = self.known_hashes(post_id)?;
         let found = repack.map_or(&nothing, |repack| &repack.hashes);
         let (added, retired) = self.save_hashes(post_id, &known, found)?;
+        if let Some(repack) = repack {
+            self.save_magnets(post_id, &repack.magnets)?;
+        }
 
         if log_changes
             && (kind != Kind::Updated || !fields.is_empty() || !added.is_empty() || !retired.is_empty())
@@ -389,6 +433,20 @@ impl Batch<'_> {
             retired.push(hash.as_str());
         }
         Ok((added, retired))
+    }
+
+    /// Replaces the links of the hashes that are on the page and keeps the others.
+    fn save_magnets(&self, post_id: i64, found: &BTreeSet<(String, String)>) -> Result<()> {
+        let mut delete =
+            self.tx.prepare_cached("DELETE FROM magnets WHERE post_id = ?1 AND infohash = ?2")?;
+        let mut insert = self.tx.prepare_cached("INSERT INTO magnets VALUES (?1, ?2, ?3)")?;
+        for (hash, _) in found {
+            delete.execute(params![post_id, hash])?;
+        }
+        for (hash, uri) in found {
+            insert.execute(params![post_id, hash, uri])?;
+        }
+        Ok(())
     }
 
     pub fn commit(self) -> Result<()> {

@@ -15,6 +15,7 @@ Finds and lists what changed on fitgirl-repacks.site.
 fitgirl-sync sync    --db <file> [--full]          read new and edited posts (first run: everything)
 fitgirl-sync changes --db <file> --since <cursor>  what has changed since then
 fitgirl-sync list    --db <file>                   every repack with its infohashes
+fitgirl-sync magnets --db <file>                   every magnet link with its repack
 fitgirl-sync status  --db <file>                   counts and the time of the last sync
 fitgirl-sync --version | --help
 
@@ -51,7 +52,7 @@ fn run() -> Result<()> {
     }
     let command = command.ok_or_else(|| Error::Usage("no command; see --help".into()))?;
     let wrong = |text: &str| Err(Error::Usage(text.into()));
-    if !["sync", "changes", "list", "status"].contains(&command.as_str()) {
+    if !["sync", "changes", "list", "magnets", "status"].contains(&command.as_str()) {
         return wrong("unknown command; see --help");
     }
     if full && command != "sync" {
@@ -79,6 +80,7 @@ fn run() -> Result<()> {
         }
         ("changes", Some(since)) => Store::open(&db)?.changes(&since)?,
         ("list", _) => Store::open(&db)?.list()?,
+        ("magnets", _) => Store::open(&db)?.magnets()?,
         _ => Store::open(&db)?.status()?,
     };
     let mut out = BufWriter::new(std::io::stdout().lock());

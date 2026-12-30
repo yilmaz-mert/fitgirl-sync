@@ -45,7 +45,7 @@ fn answers_and_failures() -> Outcome {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("ö ü.db");
     let db = path.to_str().ok_or("path")?;
-    for command in ["list", "status"] {
+    for command in ["list", "magnets", "status"] {
         assert_eq!(failure(&[command, "--db", db])?, (Some(1), "no_data".into()));
     }
     assert!(!path.exists(), "reading must not create a database");
@@ -58,6 +58,7 @@ fn answers_and_failures() -> Outcome {
         (&list["schema_version"], &list["complete"], &list["items"]),
         (&json!(1), &json!(false), &json!([]))
     );
+    assert_eq!(run(&["magnets", "--db", db])?.status.code(), Some(0));
     assert_eq!(failure(&["changes", "--db", db, "--since", "other:0"])?, (Some(2), "unknown_cursor".into()));
 
     let _lock = lock(&path)?;

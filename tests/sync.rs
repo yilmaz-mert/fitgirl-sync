@@ -218,6 +218,56 @@ fn new_repack_and_replaced_hash() -> Outcome {
     Ok(())
 }
 
+/// (post, hash, current, link)
+fn magnets(store: &Store) -> Outcome<Vec<Value>> {
+    let answer = store.magnets()?;
+    let items = answer["items"].as_array().cloned().unwrap_or_default();
+    Ok(items.iter().map(|m| json!([m["post_id"], m["infohash"], m["is_current"], m["magnet"]])).collect())
+}
+
+#[test]
+fn magnets_follow_their_hashes() -> Outcome {
+    let site = Site::new(seven())?;
+    let (mut store, start) = synced(&site)?;
+    let link = |n: u32, rest: &str| format!("magnet:?xt=urn:btih:{}{rest}", hash(n));
+    let with = |n: u32, rest: &str| format!(r#"Repack Size: 1 GB<br><a href="{}">m</a>"#, link(n, rest));
+    assert_eq!(store.magnets()?["complete"], json!(true));
+    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, link(3, "")]));
+
+    // Other trackers replace the link; that alone is no change.
+    site.put(post_with(3, with(3, "&#038;tr=x"), &day(10)));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(magnets(&store)?[2], json!([3, hash(3), true, link(3, "&tr=x")]));
+    assert_eq!((magnets(&store)?.len(), changes(&store, &start)?.len()), (7, 0));
+
+    // Another torrent: the old link stays, as not current.
+    site.put(post_with(3, with(33, ""), &day(11)));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(
+        magnets(&store)?[2..4],
+        [json!([3, hash(33), true, link(33, "")]), json!([3, hash(3), false, link(3, "&tr=x")])]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_database_of_version_1_gets_its_magnets_with_the_next_sync() -> Outcome {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("x.db");
+    let site = Site::new(seven())?;
+    sync_as(&mut Store::create(&path)?, &site.api(), false, 1)?;
+    rusqlite::Connection::open(&path)?.execute_batch("DROP TABLE magnets; PRAGMA user_version = 1")?;
+
+    let mut store = Store::open(&path)?;
+    let start = cursor(&store)?;
+    let answer = store.magnets()?;
+    assert_eq!((&answer["complete"], &answer["items"]), (&json!(false), &json!([])));
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!((magnets(&store)?.len(), &store.magnets()?["complete"]), (7, &json!(true)));
+    assert_eq!(changes(&store, &start)?.len(), 0);
+    Ok(())
+}
+
 #[test]
 fn an_edit_of_nothing_stored_is_no_change() -> Outcome {
     let site = Site::new(seven())?;
