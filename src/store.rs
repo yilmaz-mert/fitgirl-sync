@@ -145,11 +145,16 @@ impl Store {
         Ok(self.db.query_row(sql, [time, by], |row| row.get(0))?)
     }
 
+    /// Repacks that are on the site.
+    pub fn games(&self) -> Result<i64> {
+        self.count("SELECT count(*) FROM repacks WHERE removed_at IS NULL")
+    }
+
     /// Repacks, and how many of them have an infohash.
     pub fn repack_counts(&self) -> Result<(i64, i64)> {
         let with_hash = "SELECT count(*) FROM repacks WHERE removed_at IS NULL
                          AND post_id IN (SELECT post_id FROM hashes)";
-        Ok((self.count("SELECT count(*) FROM repacks WHERE removed_at IS NULL")?, self.count(with_hash)?))
+        Ok((self.games()?, self.count(with_hash)?))
     }
 
     pub fn change_count(&self) -> Result<i64> {
@@ -210,6 +215,10 @@ impl Store {
         while let Some(row) = rows.next()? {
             let mut item: Map<String, Value> =
                 serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)?;
+            // A post that left the site is not read again: its record lacks what came later.
+            for later in ["installed_size", "installed_size_mb"] {
+                item.entry(later).or_insert(Value::Null);
+            }
             item.insert("removed_at".into(), json!(row.get::<_, Option<String>>(2)?));
             item.insert("hashes".into(), hashes.remove(&row.get(0)?).unwrap_or_default().into());
             items.push(Value::Object(item));

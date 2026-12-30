@@ -34,6 +34,19 @@ pub struct Progress {
     pub posts: usize,
     /// Posts ahead of the walk when it began, if the site said so.
     pub total: Option<u32>,
+    /// Repacks in the database, from this walk or an earlier one, without the removed ones.
+    pub games: i64,
+}
+
+impl Progress {
+    /// The line on stderr.
+    pub fn to_json(self) -> Result<String> {
+        #[derive(Serialize)]
+        struct Line {
+            progress: Progress,
+        }
+        Ok(serde_json::to_string(&Line { progress: self })?)
+    }
 }
 
 /// Keeps a second sync out. The system lets go of it if the process dies.
@@ -139,7 +152,7 @@ fn walk_from(
         if let Some(last) = &last {
             log(&format!("{} posts, up to {last}", seen.len()));
         }
-        on_progress(Progress { posts: seen.len(), total });
+        on_progress(Progress { posts: seen.len(), total, games: store.games()? });
         if number >= page.total_pages {
             break;
         }

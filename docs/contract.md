@@ -39,6 +39,7 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
   "genres": ["RPG", "3D"], "companies": "…", "languages": "RUS/ENG/MULTI10",
   "original_size": "5.9 GB", "original_size_mb": 6041.6,
   "repack_size": "from 3.5 GB", "repack_size_mb": 3584.0,
+  "installed_size": "up to 6 GB (9 GB during installation)", "installed_size_mb": 6144.0,
   "cover_url": "https://…", "screenshots": ["https://…"],
   "removed_at": null,
   "hashes": [
@@ -48,7 +49,10 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 ```
 
 - `version`, `repack_no`, `companies`, `languages`, the sizes and `cover_url` can be `null`. `hashes` can be empty.
-- `*_size` is the text on the site. `*_size_mb` is the smallest value in it, so a lower bound for "from 3.5 GB".
+- `*_size` is the text on the site. `original_size_mb` and `repack_size_mb` are the smallest value in it, so a lower bound for "from 3.5 GB".
+- `installed_size` and `installed_size_mb` (since 0.4.0) are the "HDD space after installation" of the post. Here the number is the **largest** value, because that is the room to keep free: 6144 for "up to 6 GB". What is in brackets does not count, such as the room that is needed only during the installation. Both are `null` if the post has no such line or no number in it. This is not `original_size`: the two can differ several times over.
+- The numbers correct typing errors of the site, the texts do not. A number with two points ("27.9.2 GB") gives `null`. A repack that would be more than 100 times larger than the original has the next smaller unit ("664 GB" of 1.3 GB is 664 MB).
+- `version` is the newest of what the heading, the title and the name of the current torrent say, if they write it in the same way.
 - `is_current: false` means an older version, or a hash that has left the site. Hashes are never deleted from the records, because an old torrent can stay in circulation.
 - The same hash can be in two records.
 - If `removed_at` is set, the post is still there but is no longer a repack.
@@ -66,7 +70,7 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 - `position` (since 0.3.0) is the place of the link in the HTML of the post, from 0. A link that is there twice has its first place. It is `null` for a link that is no longer on the page.
 - Within a post, the current links come first, and those in the order of the page. The site puts the game itself first, so with several current torrents the first record of the post is the game. Do not look for `position` `0`: an older version, or a link without a usable hash (which is not listed), can stand above it.
 - New trackers for the same hash replace the link. Neither that nor a new `position` makes a record in `changes`.
-- After an update from version 0.1.0 or 0.2.0, `complete` is `false` here until the next `sync` has read the archive again. Until then links are missing (0.1.0) or `position` is `null` (0.2.0).
+- After an update of the program that reads posts differently, `complete` is `false` here until the next `sync` has read the archive again. Until then links are missing (update from 0.1.0) or `position` is `null` (from 0.2.0).
 
 ### A record of `changes`
 
@@ -89,15 +93,18 @@ Every successful answer is a single JSON document on stdout (UTF-8) with `schema
 
 If the site touches a post without changing anything that is stored, there is no record.
 
+After an update of the program, the next `sync` can write many records with `reason` `parser` at once: about 7100 for 0.4.0, one for every repack that got its `installed_size`. Until that `sync` is done, `list` has `null` there.
+
 ### Progress of `sync`
 
 After every stored page, `sync` writes a line of JSON to stderr (since 0.3.0):
 
 ```json
-{"progress":{"posts":1600,"total":8493}}
+{"progress":{"posts":3520,"total":8354,"games":3160}}
 ```
 
 - `posts` are the different posts read so far, `total` those the site announced at the start, or `null` if it did not. If the site changes meanwhile, `posts` can end a little below or above `total`.
+- `games` (since 0.4.0) is the number of repacks that are in the database now, without the removed ones. It does not start again: a `sync` that continues an interrupted one goes on from there, and after an update of the program it is complete from the start.
 - After an update of the program, a `sync` can read twice: first what is new, then the whole archive. `posts` then starts again, with another `total`. A `sync` that continues an interrupted one counts only what was left.
 - Between them are lines for people. Skip every line that is not JSON with `progress`.
 - When `sync` fails, the last line is still the error.

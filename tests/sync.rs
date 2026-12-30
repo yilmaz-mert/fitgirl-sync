@@ -337,9 +337,11 @@ fn a_database_of_version_2_gets_its_positions_with_the_next_sync() -> Outcome {
     Ok(())
 }
 
-fn progress(store: &mut Store, site: &Site, parser: u32) -> Outcome<Vec<(usize, Option<u32>)>> {
+fn progress(store: &mut Store, site: &Site, parser: u32) -> Outcome<Vec<(usize, Option<u32>, i64)>> {
     let mut found = Vec::new();
-    sync::sync_as(store, &site.api(), false, parser, &mut |p: Progress| found.push((p.posts, p.total)))?;
+    sync::sync_as(store, &site.api(), false, parser, &mut |p: Progress| {
+        found.push((p.posts, p.total, p.games))
+    })?;
     Ok(found)
 }
 
@@ -348,19 +350,88 @@ fn progress_after_every_page() -> Outcome {
     let site = Site::new(seven())?;
     let mut store = Store::in_memory()?;
     // Pages overlap by a post, which counts once: the end is the total.
-    let whole = [2, 3, 4, 5, 6, 7].map(|posts| (posts, Some(7)));
-    assert_eq!(progress(&mut store, &site, PARSER_VERSION)?, whole);
+    let whole = |games: [i64; 6]| [2, 3, 4, 5, 6, 7].map(|n| (n, Some(7), games[n - 2]));
+    assert_eq!(progress(&mut store, &site, PARSER_VERSION)?, whole([2, 3, 4, 5, 6, 7]));
     // One walk for the last day, then one for the whole archive: each counts for itself.
-    let both = [&[(1, Some(1))][..], &whole].concat();
+    // The games are in the database already.
+    let both = [&[(1, Some(1), 7)][..], &whole([7; 6])].concat();
     assert_eq!(progress(&mut store, &site, PARSER_VERSION + 1)?, both);
 
     site.state().without_total = true;
-    assert_eq!(progress(&mut store, &site, PARSER_VERSION + 1)?, [(1, None)]);
+    assert_eq!(progress(&mut store, &site, PARSER_VERSION + 1)?, [(1, None, 7)]);
 
-    let line = json!({ "progress": Progress { posts: 1600, total: Some(8493) } }).to_string();
-    assert_eq!(line, r#"{"progress":{"posts":1600,"total":8493}}"#);
-    let line = json!({ "progress": Progress { posts: 1, total: None } }).to_string();
-    assert_eq!(line, r#"{"progress":{"posts":1,"total":null}}"#);
+    let line = Progress { posts: 3520, total: Some(8354), games: 3160 }.to_json()?;
+    assert_eq!(line, r#"{"progress":{"posts":3520,"total":8354,"games":3160}}"#);
+    let line = Progress { posts: 1, total: None, games: 0 }.to_json()?;
+    assert_eq!(line, r#"{"progress":{"posts":1,"total":null,"games":0}}"#);
+    Ok(())
+}
+
+#[test]
+fn games_go_on_after_an_interruption_and_leave_out_what_is_no_repack() -> Outcome {
+    let mut posts = seven();
+    posts[1] = post_with(2, "<p>Updates Digest</p>".into(), &day(2));
+    let site = Site::new(posts)?;
+    site.state().statuses = [200, 200, 200, 403].into();
+    let mut store = Store::in_memory()?;
+    let mut found = Vec::new();
+    let cut = sync::sync(&mut store, &site.api(), false, &mut |p| found.push((p.posts, p.games)));
+    assert_eq!((code(cut), found), ("blocked", vec![(2, 1), (3, 2), (4, 3)]));
+    // The rest: posts start again, games do not.
+    let rest = progress(&mut store, &site, PARSER_VERSION)?;
+    assert_eq!(rest, [(2, Some(4), 4), (3, Some(4), 5), (4, Some(4), 6)]);
+
+    site.put(post_with(3, "<p>gone</p>".into(), &day(10)));
+    let last = progress(&mut store, &site, PARSER_VERSION)?;
+    assert_eq!(last.last().map(|p| p.2), Some(5));
+    Ok(())
+}
+
+#[test]
+fn a_database_of_0_3_gets_the_installed_size_with_the_next_sync() -> Outcome {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("x.db");
+    let site = Site::new(seven())?;
+    let content = format!("{}<ul><li>HDD space after installation: up to 6 GB</ul>", links(&[3]));
+    site.put(post_with(3, content, &day(3)));
+    sync_as(&mut Store::create(&path)?, &site.api(), false, 3)?;
+    rusqlite::Connection::open(&path)?.execute_batch(
+        "UPDATE repacks SET data = json_remove(data, '$.installed_size', '$.installed_size_mb')",
+    )?;
+
+    let mut store = Store::open(&path)?;
+    let start = cursor(&store)?;
+    let list = store.list()?;
+    assert_eq!(list["schema_version"], json!(1));
+    for field in ["installed_size", "installed_size_mb"] {
+        assert_eq!(list["items"][2].get(field), Some(&Value::Null), "{field} is there before the sync");
+    }
+    // Gone from the site altogether, so never read again.
+    site.state().posts.retain(|post| post["id"] != json!(1));
+
+    sync(&mut store, &site.api(), false)?;
+    let list = store.list()?;
+    let sizes = |n: usize| (&list["items"][n]["installed_size"], &list["items"][n]["installed_size_mb"]);
+    assert_eq!(sizes(2), (&json!("up to 6 GB"), &json!(6144.0)));
+    assert_eq!(sizes(0), (&Value::Null, &Value::Null));
+    assert_eq!(list["items"][0].get("installed_size"), Some(&Value::Null));
+
+    // Only the post with the line has changed, and not on the site.
+    let found = changes(&store, &start)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (&found[0]["post_id"], &found[0]["kind"], &found[0]["reason"]),
+        (&json!(3), &json!("updated"), &json!("parser"))
+    );
+    assert_eq!(
+        found[0]["fields"],
+        json!({
+            "installed_size": { "old": null, "new": "up to 6 GB" },
+            "installed_size_mb": { "old": null, "new": 6144.0 },
+        })
+    );
+    sync(&mut store, &site.api(), false)?;
+    assert_eq!(changes(&store, &start)?.len(), 1, "read again only once");
     Ok(())
 }
 

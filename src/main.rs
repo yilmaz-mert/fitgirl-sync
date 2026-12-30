@@ -72,7 +72,9 @@ fn run() -> Result<()> {
             let api = Api::new();
             let before = store.change_count()?;
             let posts = sync::sync(&mut store, &api, full, &mut |progress| {
-                fitgirl_sync::log(&json!({ "progress": progress }).to_string());
+                if let Ok(line) = progress.to_json() {
+                    fitgirl_sync::log(&line);
+                }
             })?;
             let mut answer = store.answer()?;
             answer.insert("posts_read".into(), posts.into());

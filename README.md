@@ -29,8 +29,8 @@ and as JSON.
 
 ## What it knows
 
-Name, version, repack number, genres, companies, languages, original and repack size, dates, links to
-the cover, the screenshots and the post, the infohashes and the magnet links.
+Name, version, repack number, genres, companies, languages, original, repack and installed size, dates,
+links to the cover, the screenshots and the post, the infohashes and the magnet links.
 
 A change looks like this:
 
@@ -43,7 +43,7 @@ A change looks like this:
 }
 ```
 
-All fields, the error codes and an example of calling it from another program are in
+What is new in each version is in [CHANGELOG.md](CHANGELOG.md). All fields, the error codes and an example of calling it from another program are in
 [docs/contract.md](docs/contract.md).
 
 ## Build
